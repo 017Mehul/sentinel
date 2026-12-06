@@ -32,3 +32,9 @@ No backend endpoint is added or bypassed by the frontend. Authorization is enfor
 ## Static deployment
 
 Serve this directory as a static site. If using a fixed API URL, define `window.SENTINEL_API_BASE` before `app.js` loads; otherwise, the Connect API dialog accepts it at runtime. The backend must allow the deployed frontend origin through its CORS configuration.
+
+### Demo: revoke only one of two device sessions
+
+1. With Sentinel running locally, connect to the console as the same demo account in two browser profiles. The live session table marks the current device.
+2. In the first profile, revoke the other device's session. The first profile stays connected; the second profile's next API request is unauthorized.
+3. As an authorized audit viewer, look for the `auth.session.revoked` entry. Revocation also retires the refresh token associated with that session.

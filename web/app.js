@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const state = { base: (window.SENTINEL_API_BASE || "").replace(/\/$/, ""), accessToken: "", refreshToken: "", user: null, roles: [], sessions: [], audit: [], permissions: [] };
+  const state = { base: (window.SENTINEL_API_BASE || "").replace(/\/$/, ""), accessToken: "", refreshToken: "", user: null, roles: [], sessions: [], currentSessionID: "", audit: [], permissions: [] };
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => [...document.querySelectorAll(s)];
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -40,14 +40,40 @@
     $$(".profile-mini .avatar,.top-actions .avatar").forEach(x=>x.textContent=initials);
     const pill=$(".demo-pill"); if(pill) pill.title="Authenticated as "+name;
   }
-  async function revokeCurrentSession(){
-    if(!state.accessToken)return toast("Connect to the Sentinel API first.");
-    try{await request("/api/v1/sessions/current",{method:"DELETE"});toast("Current session revoked. Signing out…");setTimeout(()=>disconnect(),500);}
-    catch(ex){toast("Could not revoke the current session: "+ex.message);}
+  async function revokeSession(sessionID, button) {
+    if (!state.accessToken) return toast("Connect to the Sentinel API first.");
+    const isCurrent = !sessionID || sessionID === state.currentSessionID;
+    const path = isCurrent ? "/api/v1/sessions/current" : "/api/v1/sessions/" + encodeURIComponent(sessionID);
+    if (button) button.disabled = true;
+    try {
+      await request(path, {method:"DELETE"});
+      if (isCurrent) {
+        state.accessToken = "";
+        state.refreshToken = "";
+        toast("Current session revoked. Signing out…");
+        setTimeout(() => window.location.reload(), 650);
+      } else {
+        await loadLiveData();
+        toast("Device session revoked.");
+      }
+    } catch (ex) {
+      toast("Could not revoke the session: " + ex.message);
+      if (button) button.disabled = false;
+    }
   }
+  function revokeCurrentSession(event) { return revokeSession("", event?.currentTarget); }
   function renderSessions() {
-    const body=$("#sessionsTable"); if(!body)return;
-    body.innerHTML=state.sessions.length?state.sessions.map(s=>'<tr><td>'+esc(s.id||s.session_id||"Session")+'</td><td>'+esc(s.device_info?.user_agent||s.user_agent||s.device||"Unknown device")+'</td><td>'+esc(s.ip_address||s.ip||"—")+'</td><td>'+esc(relative(s.created_at||s.last_seen_at))+'</td><td><span class="status active">● Active</span></td></tr>').join(""):'<tr><td colspan="5">No active sessions returned by the API.</td></tr>';
+    const body = $("#sessionsTable"); if (!body) return;
+    body.innerHTML = state.sessions.length ? state.sessions.map(s => {
+      const id = s.id || s.session_id || "";
+      const current = id && id === state.currentSessionID;
+      const action = current ? "This device" : id
+        ? '<button type="button" class="text-btn" data-session-id="' + esc(id) + '">Revoke</button>' : "—";
+      return '<tr><td>' + esc(id || "Session") + '</td><td>' + esc(s.device_info?.user_agent || s.user_agent || s.device || "Unknown device") + '</td><td>' + esc(s.ip_address || s.ip || "—") + '</td><td>' + esc(relative(s.created_at)) + '</td><td>' + action + '</td></tr>';
+    }).join("") : '<tr><td colspan="5">No active sessions returned by the API.</td></tr>';
+    body.querySelectorAll("[data-session-id]").forEach(button => {
+      button.addEventListener("click", () => revokeSession(button.dataset.sessionId, button));
+    });
   }
   function renderAudit() {
     const body=$("#auditTable"); if(!body)return;
@@ -68,7 +94,7 @@
     ]);
     const value=(result,key)=>result.status==="fulfilled"?(result.value[key]??result.value):[];
     if(me.status==="fulfilled")state.user=me.value.user||me.value;
-    if(sessions.status==="fulfilled")state.sessions=value(sessions,"sessions");
+    if(sessions.status==="fulfilled"){state.sessions=value(sessions,"sessions");state.currentSessionID=sessions.value.current_session_id||"";}
     if(roles.status==="fulfilled")state.rolesData=value(roles,"roles");
     if(permissions.status==="fulfilled")state.permissions=value(permissions,"permissions");
     if(audit.status==="fulfilled")state.audit=value(audit,"audit_logs");
@@ -93,15 +119,14 @@
   function setPage(p){const [t,s]=titles[p]||titles.overview;$("#pageTitle").textContent=t;$("#pageSubtitle").textContent=s;$$(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===p));if(p==="users"&&!state.accessToken)toast("Connect the API to load live identity data.");else if(p==="roles"&&state.accessToken)toast((state.rolesData?.length||0)+" roles loaded from API.");else if(p==="sessions"&&state.accessToken)toast(state.sessions.length+" sessions returned for your account.");else if(p==="audit"&&state.accessToken)toast(state.audit.length+" audit events loaded.");else if(p!=="overview"&&!state.accessToken)toast(t+" — demo preview");}
   function addDataTables(){
     const tableSection=document.createElement("section");tableSection.className="tables-grid live-data-tables";
-    tableSection.innerHTML='<article class="panel table-panel"><div class="panel-head"><div><h2>Active Sessions</h2><p>Sessions visible to the signed-in identity.</p></div><button class="text-btn" data-action="revoke-current-session">Revoke current session</button></div><div class="table-wrap"><table><thead><tr><th>SESSION</th><th>DEVICE</th><th>IP ADDRESS</th><th>CREATED</th><th>STATUS</th></tr></thead><tbody id="sessionsTable"><tr><td colspan="5">Connect to load sessions.</td></tr></tbody></table></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Live Audit Events</h2><p>Latest audit records returned by the backend.</p></div></div><div class="table-wrap"><table><thead><tr><th>TIME</th><th>ACTION</th><th>ACTOR / USER</th><th>IP ADDRESS</th><th>STATUS</th></tr></thead><tbody id="auditTable"><tr><td colspan="5">Connect to load audit events.</td></tr></tbody></table></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Backend Roles</h2><p>Actual role definitions from PostgreSQL.</p></div></div><div class="table-wrap"><table><thead><tr><th>ROLE</th><th>DESCRIPTION</th><th>CREATED</th></tr></thead><tbody id="rolesTable"><tr><td colspan="3">Connect as an administrator.</td></tr></tbody></table></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Backend Permissions</h2><p>Actual permission catalogue from PostgreSQL.</p></div></div><div class="table-wrap"><table><thead><tr><th>PERMISSION</th><th>RESOURCE</th><th>ACTION</th><th>DESCRIPTION</th></tr></thead><tbody id="permissionsTable"><tr><td colspan="4">Connect as an administrator.</td></tr></tbody></table></div></article>';
+    tableSection.innerHTML='<article class="panel table-panel"><div class="panel-head"><div><h2>Active Sessions</h2><p>Sessions visible to the signed-in identity.</p></div><button class="text-btn" data-action="revoke-current-session">Revoke current session</button></div><div class="table-wrap"><table><thead><tr><th>SESSION</th><th>DEVICE</th><th>IP ADDRESS</th><th>CREATED</th><th>DEVICE ACTION</th></tr></thead><tbody id="sessionsTable"><tr><td colspan="5">Connect to load sessions.</td></tr></tbody></table></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Live Audit Events</h2><p>Latest audit records returned by the backend.</p></div></div><div class="table-wrap"><table><thead><tr><th>TIME</th><th>ACTION</th><th>ACTOR / USER</th><th>IP ADDRESS</th><th>STATUS</th></tr></thead><tbody id="auditTable"><tr><td colspan="5">Connect to load audit events.</td></tr></tbody></table></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Backend Roles</h2><p>Actual role definitions from PostgreSQL.</p></div></div><div class="table-wrap"><table><thead><tr><th>ROLE</th><th>DESCRIPTION</th><th>CREATED</th></tr></thead><tbody id="rolesTable"><tr><td colspan="3">Connect as an administrator.</td></tr></tbody></table></div></article><article class="panel table-panel"><div class="panel-head"><div><h2>Backend Permissions</h2><p>Actual permission catalogue from PostgreSQL.</p></div></div><div class="table-wrap"><table><thead><tr><th>PERMISSION</th><th>RESOURCE</th><th>ACTION</th><th>DESCRIPTION</th></tr></thead><tbody id="permissionsTable"><tr><td colspan="4">Connect as an administrator.</td></tr></tbody></table></div></article>';
     $(".content").append(tableSection);
-    $("[data-action=\"revoke-current-session\"]")?.addEventListener("click",revokeCurrentSession);
   }
   function buildChart(){const bars=[52,64,72,82,96,88,122,108,142,128,162,149,176,156,136,112,101,88,112,82,108,67],chart=$("#activityChart");if(!chart)return;bars.forEach(v=>{const b=document.createElement("div"),s=document.createElement("i"),f=document.createElement("i"),m=document.createElement("i");b.className="bar";s.className="s";f.className="f";m.className="m";s.style.height=Math.max(20,v)+"%";f.style.height=Math.max(5,v*.14)+"%";m.style.height=Math.max(7,v*.22)+"%";b.append(s,f,m);chart.appendChild(b);});}
   document.addEventListener("DOMContentLoaded",()=>{buildChart();addDataTables();setConnection(false);
     $$(".nav-item").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.page)));
     $$("[data-page-jump]").forEach(b=>b.addEventListener("click",()=>setPage(b.dataset.pageJump)));
-    $$("[data-action]").forEach(b=>b.addEventListener("click",()=>{const a=b.dataset.action;if(a==="docs")window.open("https://github.com/017Mehul/sentinel","_blank","noopener");else if(a==="add-user")toast("User creation endpoint is not exposed by the current API.");else if(a==="revoke-current-session")revokeCurrentSession();else setPage(a)}));
+    $$("[data-action]").forEach(b=>b.addEventListener("click",()=>{const a=b.dataset.action;if(a==="docs")window.open("https://github.com/017Mehul/sentinel","_blank","noopener");else if(a==="add-user")toast("User creation endpoint is not exposed by the current API.");else if(a==="revoke-current-session")revokeCurrentSession({currentTarget:b});else setPage(a)}));
     $(".select-btn")?.addEventListener("click",()=>toast("Time range filtering is not exposed by the current API."));
     $(".profile-btn")?.addEventListener("click",()=>state.accessToken?disconnect():showConnectDialog());
     const search=$("#globalSearch");search?.addEventListener("keydown",e=>{if(e.key==="Enter"&&search.value.trim()){const q=search.value.trim().toLowerCase();const match=state.audit.find(a=>JSON.stringify(a).toLowerCase().includes(q));toast(match?"Matching audit event found: "+(match.action||"event"):"Search is limited to data currently loaded in this console.");}});

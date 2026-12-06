@@ -140,6 +140,7 @@ make security            # gosec + govulncheck
 | GET | `/api/v1/users/me` | profile + roles |
 | GET | `/api/v1/sessions` | list current user's sessions |
 | DELETE | `/api/v1/sessions/current` | revoke current session |
+| DELETE | `/api/v1/sessions/:id` | revoke a selected session owned by the caller |
 | PATCH | `/api/v1/users/me` | update profile |
 
 ### MFA (requires auth)

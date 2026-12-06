@@ -320,16 +320,43 @@ func (r *Repository) RevokeSession(ctx context.Context, tx dbTX, sessionID strin
 	return nil
 }
 
-func (r *Repository) RevokeSessionAndRefreshToken(ctx context.Context, sessionID string) error {
-	tx, err := r.beginTx(ctx)
-	if err != nil { return fmt.Errorf("beginning session revoke transaction: %w", err) }
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = (SELECT refresh_token_id FROM sessions WHERE id = $1) AND revoked_at IS NULL`, sessionID); err != nil {
+// RevokeOwnedSession updates the refresh token before the session, the same
+// order used by refresh rotation. A session that was rotated before we won the
+// update is no longer active and is not reported as successfully revoked.
+func (r *Repository) RevokeOwnedSession(ctx context.Context, tx dbTX, userID, sessionID string) error {
+	result, err := tx.Exec(ctx, `
+		UPDATE refresh_tokens SET revoked_at = NOW()
+		WHERE id = (SELECT refresh_token_id FROM sessions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL)
+		  AND user_id = $2 AND revoked_at IS NULL`, sessionID, userID)
+	if err != nil {
 		return fmt.Errorf("revoking session refresh token: %w", err)
 	}
-	if err := r.RevokeSession(ctx, tx, sessionID); err != nil { return err }
-	if err := commitTx(ctx, tx); err != nil { return fmt.Errorf("committing session revoke: %w", err) }
-	return nil
+	if result.RowsAffected() != 1 {
+		return apperrors.ErrSessionNotFound()
+	}
+	return r.RevokeSession(ctx, tx, sessionID)
+}
+
+func (s *Service) RevokeOwnedSession(ctx context.Context, userID, sessionID, ip, userAgent string) error {
+	tx, err := s.repo.beginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("beginning session revoke transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := s.repo.RevokeOwnedSession(ctx, tx, userID, sessionID); err != nil {
+		return err
+	}
+	if err := s.repo.WriteAuditLog(ctx, tx, userID, userID, "auth.session.revoked", "session", sessionID, nil, ip, userAgent); err != nil {
+		return err
+	}
+	// Invalidate access before committing; if the cache is unavailable, do
+	// not report success with a still-active access token.
+	if s.cache != nil {
+		if err := s.cache.Delete(ctx, "session:"+sessionID); err != nil {
+			return apperrors.ErrServiceUnavailable("session store unavailable")
+		}
+	}
+	return commitTx(ctx, tx)
 }
 
 func (r *Repository) TouchSession(ctx context.Context, tx dbTX, sessionID string) error {
@@ -695,30 +722,45 @@ func clientIP(c *gin.Context) string {
 }
 
 func (h *Handler) ListSessions(c *gin.Context) {
-	userID, ok := c.Get(string(contextkeys.UserID))
-	if !ok { response.Error(c, apperrors.ErrTokenInvalid()); return }
-	uid, ok := userID.(string)
-	if !ok || uid == "" { response.Error(c, apperrors.ErrTokenInvalid()); return }
+	uid := c.GetString(string(contextkeys.UserID))
+	if uid == "" {
+		response.Error(c, apperrors.ErrTokenInvalid())
+		return
+	}
 	sessions, err := h.svc.repo.ListActiveSessions(c.Request.Context(), uid)
-	if err != nil { response.Error(c, err); return }
-	if sessions == nil { sessions = []SessionRecord{} }
-	response.OK(c, gin.H{"sessions": sessions})
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	if sessions == nil {
+		sessions = []SessionRecord{}
+	}
+	response.OK(c, gin.H{"sessions": sessions, "current_session_id": c.GetString(string(contextkeys.SessionID))})
 }
 
 func (h *Handler) RevokeCurrentSession(c *gin.Context) {
-	sessionID, ok := c.Get(string(contextkeys.SessionID))
-	if !ok { response.Error(c, apperrors.ErrTokenInvalid()); return }
-	sid, ok := sessionID.(string)
-	if !ok || sid == "" { response.Error(c, apperrors.ErrTokenInvalid()); return }
-	// Invalidate Redis first so a successful database revocation can never
-	// leave an access token usable because cache invalidation was ignored.
-	if h.svc.cache != nil {
-		if err := h.svc.cache.Delete(c.Request.Context(), "session:"+sid); err != nil {
-			response.Error(c, apperrors.ErrServiceUnavailable("session store unavailable"))
-			return
-		}
+	h.revokeSession(c, c.GetString(string(contextkeys.SessionID)))
+}
+
+func (h *Handler) RevokeSessionByID(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, apperrors.ErrSessionNotFound())
+		return
 	}
-	if err := h.svc.repo.RevokeSessionAndRefreshToken(c.Request.Context(), sid); err != nil { response.Error(c, err); return }
+	h.revokeSession(c, id.String())
+}
+
+func (h *Handler) revokeSession(c *gin.Context, sid string) {
+	uid := c.GetString(string(contextkeys.UserID))
+	if uid == "" || sid == "" {
+		response.Error(c, apperrors.ErrTokenInvalid())
+		return
+	}
+	if err := h.svc.RevokeOwnedSession(c.Request.Context(), uid, sid, clientIP(c), c.GetHeader("User-Agent")); err != nil {
+		response.Error(c, err)
+		return
+	}
 	response.NoContent(c)
 }
 

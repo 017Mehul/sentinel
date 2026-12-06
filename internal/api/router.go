@@ -129,6 +129,7 @@ func (r *Router) mountAPIRoutes() {
 	sessions.Use(r.authMiddleware())
 	sessions.GET("", r.auth.ListSessions)
 	sessions.DELETE("/current", r.auth.RevokeCurrentSession)
+	sessions.DELETE("/:id", r.auth.RevokeSessionByID)
 
 	admin := v1.Group("/admin")
 	admin.Use(r.authMiddleware())

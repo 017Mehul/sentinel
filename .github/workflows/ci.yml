@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, master, "portfolio-upgrades/dec-2026", "production-readiness/dec-2026"]
+    branches: [main, master, "portfolio-upgrades/dec-2026", "production-readiness/dec-2026", "release-safety/dec-2026"]
   pull_request:
     branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   build:

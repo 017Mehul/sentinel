@@ -3,7 +3,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/MehulChamoli/auth-service/config"
 	"github.com/MehulChamoli/auth-service/pkg/logger"
+	"github.com/MehulChamoli/auth-service/pkg/token"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 )
@@ -21,11 +24,28 @@ import (
 var Version = "dev"
 
 func main() {
+	checkConfig := flag.Bool("check-config", false, "validate configuration without opening network listeners")
+	flag.Parse()
 	cfgPath := getEnv("CONFIG_PATH", "configs/app.yaml")
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FATAL: loading config: %v\n", err)
 		os.Exit(1)
+	}
+
+	if *checkConfig {
+		if _, err := token.NewManager(&cfg.JWT); err != nil {
+			fmt.Fprintln(os.Stderr, "FATAL: JWT signing or verification keys are invalid")
+			os.Exit(1)
+		}
+		if cfg.TLS.Enabled {
+			if _, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile); err != nil {
+				fmt.Fprintln(os.Stderr, "FATAL: TLS certificate or private key is invalid")
+				os.Exit(1)
+			}
+		}
+		fmt.Fprintln(os.Stdout, "configuration is valid")
+		return
 	}
 
 	l := logger.New(logger.Config{
@@ -60,6 +80,7 @@ func main() {
 		ReadTimeout: 15 * time.Second, ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 1 << 20,
+		TLSConfig:      &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	go func() {
 		l.Info().Str("addr", httpAddr).Msg("HTTP server listening")

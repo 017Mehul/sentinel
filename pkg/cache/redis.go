@@ -2,13 +2,14 @@ package cache
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/MehulChamoli/auth-service/config"
+	"github.com/redis/go-redis/v9"
 )
 
 // Client wraps the Redis client with typed helpers.
@@ -19,7 +20,12 @@ type Client struct {
 
 // NewRedisClient creates and validates a Redis connection.
 func NewRedisClient(cfg *config.RedisConfig) (*Client, error) {
+	var tlsConfig *tls.Config
+	if cfg.TLSEnabled {
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 	rdb := redis.NewClient(&redis.Options{
+		TLSConfig:    tlsConfig,
 		Addr:         cfg.Addr,
 		Password:     cfg.Password,
 		DB:           cfg.DB,
@@ -34,6 +40,7 @@ func NewRedisClient(cfg *config.RedisConfig) (*Client, error) {
 	defer cancel()
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
+		_ = rdb.Close()
 		return nil, fmt.Errorf("connecting to Redis: %w", err)
 	}
 

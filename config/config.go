@@ -1,10 +1,13 @@
 package config
 
 import (
-	"os"
-	"net/url"
-	"regexp"
 	"fmt"
+	"net"
+	"net/mail"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,22 +16,22 @@ import (
 
 // Config is the root configuration struct. All fields are validated at startup.
 type Config struct {
-	App      AppConfig      `mapstructure:"app"`
-	Database DatabaseConfig `mapstructure:"database"`
-	Redis    RedisConfig    `mapstructure:"redis"`
-	JWT      JWTConfig      `mapstructure:"jwt"`
-	Secrets  SecretsConfig  `mapstructure:"secrets"`
-	NATS     NATSConfig     `mapstructure:"nats"`
-	SMTP     SMTPConfig     `mapstructure:"smtp"`
-	OAuth    OAuthConfig    `mapstructure:"oauth"`
-	Security SecurityConfig `mapstructure:"security"`
+	App       AppConfig       `mapstructure:"app"`
+	Database  DatabaseConfig  `mapstructure:"database"`
+	Redis     RedisConfig     `mapstructure:"redis"`
+	JWT       JWTConfig       `mapstructure:"jwt"`
+	Secrets   SecretsConfig   `mapstructure:"secrets"`
+	NATS      NATSConfig      `mapstructure:"nats"`
+	SMTP      SMTPConfig      `mapstructure:"smtp"`
+	OAuth     OAuthConfig     `mapstructure:"oauth"`
+	Security  SecurityConfig  `mapstructure:"security"`
 	RateLimit RateLimitConfig `mapstructure:"rate_limit"`
-	CORS     CORSConfig     `mapstructure:"cors"`
-	HIBP     HIBPConfig     `mapstructure:"hibp"`
-	OTEL     OTELConfig     `mapstructure:"otel"`
-	Features FeaturesConfig `mapstructure:"features"`
-	Webhook  WebhookConfig  `mapstructure:"webhook"`
-	TLS      TLSConfig      `mapstructure:"tls"`
+	CORS      CORSConfig      `mapstructure:"cors"`
+	HIBP      HIBPConfig      `mapstructure:"hibp"`
+	OTEL      OTELConfig      `mapstructure:"otel"`
+	Features  FeaturesConfig  `mapstructure:"features"`
+	Webhook   WebhookConfig   `mapstructure:"webhook"`
+	TLS       TLSConfig       `mapstructure:"tls"`
 }
 
 type AppConfig struct {
@@ -55,13 +58,19 @@ type DatabaseConfig struct {
 
 // DSN returns a pgx-compatible connection string.
 func (d DatabaseConfig) DSN() string {
-	return fmt.Sprintf(
-		"host=%s port=%d dbname=%s user=%s password=%s sslmode=%s",
-		d.Host, d.Port, d.Name, d.User, d.Password, d.SSLMode,
-	)
+	dsn := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(d.User, d.Password),
+		Host:     net.JoinHostPort(d.Host, strconv.Itoa(d.Port)),
+		Path:     "/" + d.Name,
+		RawPath:  "/" + url.PathEscape(d.Name),
+		RawQuery: url.Values{"sslmode": {d.SSLMode}}.Encode(),
+	}
+	return dsn.String()
 }
 
 type RedisConfig struct {
+	TLSEnabled   bool          `mapstructure:"tls_enabled"`
 	Addr         string        `mapstructure:"addr"`
 	Password     string        `mapstructure:"password"`
 	DB           int           `mapstructure:"db"`
@@ -73,15 +82,15 @@ type RedisConfig struct {
 }
 
 type JWTConfig struct {
-	PrivateKeyPath   string        `mapstructure:"private_key_path"`
-	PublicKeyPath    string        `mapstructure:"public_key_path"`
-	CurrentKeyID     string        `mapstructure:"current_key_id"`
-	PreviousPublicKeyPath string   `mapstructure:"previous_public_key_path"`
-	PreviousKeyID    string        `mapstructure:"previous_key_id"`
-	AccessTokenTTL   time.Duration `mapstructure:"access_token_ttl"`
-	RefreshTokenTTL  time.Duration `mapstructure:"refresh_token_ttl"`
-	Issuer           string        `mapstructure:"issuer"`
-	Audience         string        `mapstructure:"audience"`
+	PrivateKeyPath        string        `mapstructure:"private_key_path"`
+	PublicKeyPath         string        `mapstructure:"public_key_path"`
+	CurrentKeyID          string        `mapstructure:"current_key_id"`
+	PreviousPublicKeyPath string        `mapstructure:"previous_public_key_path"`
+	PreviousKeyID         string        `mapstructure:"previous_key_id"`
+	AccessTokenTTL        time.Duration `mapstructure:"access_token_ttl"`
+	RefreshTokenTTL       time.Duration `mapstructure:"refresh_token_ttl"`
+	Issuer                string        `mapstructure:"issuer"`
+	Audience              string        `mapstructure:"audience"`
 }
 
 type SecretsConfig struct {
@@ -251,11 +260,14 @@ func normalize(cfg *Config) {
 func validate(cfg *Config) error {
 	var errs []string
 
-	if cfg.App.Port == 0 {
-		errs = append(errs, "app.port must be set")
+	if cfg.App.Env != "development" && cfg.App.Env != "test" && cfg.App.Env != "production" {
+		errs = append(errs, "app.env must be development, test, or production")
 	}
-	if cfg.App.GRPCPort == 0 {
-		errs = append(errs, "app.grpc_port must be set")
+	if cfg.App.Port <= 0 || cfg.App.Port > 65535 {
+		errs = append(errs, "app.port must be between 1 and 65535")
+	}
+	if cfg.App.GRPCPort <= 0 || cfg.App.GRPCPort > 65535 || cfg.App.GRPCPort == cfg.App.Port {
+		errs = append(errs, "app.grpc_port must be between 1 and 65535 and differ from app.port")
 	}
 	if cfg.Database.Host == "" {
 		errs = append(errs, "database.host must be set")
@@ -283,14 +295,33 @@ func validate(cfg *Config) error {
 	}
 
 	if cfg.IsProduction() {
-		if cfg.Database.Password == "" || cfg.Database.Password == "changeme" {
+		if placeholder(cfg.Database.Password) {
 			errs = append(errs, "database.password must be set to a non-default value in production")
 		}
-		if cfg.OAuth.StateSecret == "" || cfg.OAuth.StateSecret == "changeme" {
-			errs = append(errs, "oauth.state_secret must be set to a non-default value in production")
+		if oauthConfigured(cfg.OAuth) && (len(cfg.OAuth.StateSecret) < 32 || placeholder(cfg.OAuth.StateSecret)) {
+			errs = append(errs, "oauth.state_secret must be non-default and at least 32 bytes when OAuth is enabled in production")
 		}
-		if cfg.Security.AESEncryptionKey == "" || strings.Contains(cfg.Security.AESEncryptionKey, "changeme") {
+		if placeholder(cfg.Security.AESEncryptionKey) {
 			errs = append(errs, "security.aes_encryption_key must be a non-default value in production")
+		}
+		if cfg.Database.SSLMode != "verify-full" {
+			errs = append(errs, "database.ssl_mode must be verify-full in production")
+		}
+		if !cfg.Redis.TLSEnabled || placeholder(cfg.Redis.Password) {
+			errs = append(errs, "redis TLS and a non-default redis.password are required in production")
+		}
+		if !cfg.RateLimit.Enabled || cfg.RateLimit.AuthRPM <= 0 || cfg.RateLimit.GeneralRPM <= 0 || cfg.RateLimit.Window <= 0 {
+			errs = append(errs, "valid enabled rate limits are required in production")
+		}
+		if cfg.JWT.Audience == "" || cfg.JWT.CurrentKeyID == "" || cfg.JWT.AccessTokenTTL <= 0 || cfg.JWT.AccessTokenTTL > time.Hour || cfg.JWT.RefreshTokenTTL <= cfg.JWT.AccessTokenTTL {
+			errs = append(errs, "JWT audience, key ID and valid token lifetimes are required in production")
+		}
+		from, fromErr := mail.ParseAddress(cfg.SMTP.FromEmail)
+		if fromErr != nil || from.Address == "noreply@example.com" {
+			errs = append(errs, "smtp.from_email must be a configured sender in production")
+		}
+		if !cfg.SMTP.TLSEnabled || strings.TrimSpace(cfg.SMTP.Host) == "" || cfg.SMTP.Host == "localhost" || cfg.SMTP.Port <= 0 || cfg.SMTP.Port > 65535 {
+			errs = append(errs, "a TLS-enabled remote SMTP server is required in production")
 		}
 		if cfg.JWT.PrivateKeyPath == "" || cfg.JWT.PublicKeyPath == "" {
 			errs = append(errs, "jwt key paths must be set in production")
@@ -302,18 +333,18 @@ func validate(cfg *Config) error {
 				errs = append(errs, "jwt.public_key_path must point to an existing key in production")
 			}
 		}
-		if cfg.JWT.PreviousPublicKeyPath != "" && cfg.JWT.PreviousKeyID == "" {
-			errs = append(errs, "jwt.previous_key_id must be set when previous public key is configured")
+		if (cfg.JWT.PreviousPublicKeyPath == "") != (cfg.JWT.PreviousKeyID == "") || (cfg.JWT.PreviousKeyID != "" && cfg.JWT.PreviousKeyID == cfg.JWT.CurrentKeyID) {
+			errs = append(errs, "jwt previous key path and distinct previous key ID must be configured together")
 		}
-		if !cfg.TLS.Enabled {
-			errs = append(errs, "tls.enabled must be true in production")
+		if !cfg.TLS.Enabled || !regularFile(cfg.TLS.CertFile) || !regularFile(cfg.TLS.KeyFile) {
+			errs = append(errs, "HTTP/gRPC TLS with certificate and key files is required in production")
 		}
 		if len(cfg.CORS.AllowedOrigins) == 0 {
 			errs = append(errs, "cors.allowed_origins must contain at least one origin in production")
 		}
 		for _, origin := range cfg.CORS.AllowedOrigins {
 			parsed, err := url.Parse(origin)
-			if origin == "*" || err != nil || parsed == nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+			if origin == "*" || err != nil || parsed == nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.ContainsAny(parsed.Host, "*%") {
 				errs = append(errs, "cors.allowed_origins must contain explicit HTTPS origins (wildcards are forbidden) in production")
 				break
 			}
@@ -324,6 +355,20 @@ func validate(cfg *Config) error {
 		return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
 	}
 	return nil
+}
+
+func oauthConfigured(cfg OAuthConfig) bool {
+	return cfg.Google.ClientID != "" || cfg.Google.ClientSecret != "" || cfg.GitHub.ClientID != "" || cfg.GitHub.ClientSecret != ""
+}
+
+func placeholder(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	return value == "" || strings.Contains(value, "changeme") || value == "change-me" || value == "password" || value == "secret" || value == "postgres" || value == "redis"
+}
+
+func regularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // IsDevelopment returns true when running in local development mode.

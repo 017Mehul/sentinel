@@ -44,7 +44,7 @@ It covers most of what you'd need in a real app: register/login, email verificat
 
 | | |
 |---|---|
-| Language | Go 1.26.9 |
+| Language | Go 1.26.11 |
 | Web | Gin |
 | RPC | gRPC + Protobuf |
 | DB | PostgreSQL 16 (pgx/v5 + golang-migrate) |
@@ -57,7 +57,7 @@ It covers most of what you'd need in a real app: register/login, email verificat
 
 ## Getting started
 
-You need Go 1.26.9+ and Docker.
+You need Go 1.26.11+ and Docker.
 
 ```bash
 git clone https://github.com/017Mehul/sentinel.git
@@ -263,3 +263,13 @@ The console now supports signing in against the Go API and loading the current p
 ### Preview / deploy the UI
 
 Serve `web/` as a static site or deploy it to a static host. Configure the Go API's CORS allowlist for the exact frontend origin, use HTTPS, then select **Connect API** and sign in. See [web/README.md](web/README.md) for the endpoints and current limitations.
+
+
+### Production preflight
+
+Before opening the listeners, run `CONFIG_PATH=/path/to/app.yaml sentinel -check-config` with the actual deployment environment and mounted certificate/key files. This validates settings without connecting to Postgres, Redis, NATS or SMTP.
+
+- Select `APP_ENV=production`. Set a non-default database password, `DB_SSL_MODE=verify-full`, and authenticated Redis with `REDIS_TLS_ENABLED=true`. Install the trusted CA chain in the runtime image and use certificate hostnames for both services.
+- Provide dedicated signing keys and a JWT audience; configure HTTP/gRPC server certificates (`TLS_ENABLED=true`), exact HTTPS browser origins, enabled rate limits, and an implicit-TLS SMTP endpoint (typically port 465) and a verified sender address. The production server delivers outbox email through that SMTP configuration; do not run a second standalone worker unless you deliberately want another replica. When OAuth is enabled, supply a generated state secret of at least 32 bytes. Never copy development defaults to production.
+- Set `SENTINEL_HEALTHCHECK_URL` to the HTTPS liveness URL whose hostname matches the certificate (for example, `https://identity.internal:8080/healthz`). Keep liveness separate from `/ready`, which checks database and Redis availability with a bounded deadline.
+- Before launch, exercise email verification, sign-in and revocation with two staging apps; check metrics and audit delivery, restores and rollback, rotation of signing/application keys, and dependency/container scan results. Passing config preflight alone is not a release gate.

@@ -84,10 +84,15 @@ func InitializeApp(cfg *config.Config) (*App, func(), error) {
 		return nil, nil, fmt.Errorf("initializing gRPC server: %w", err)
 	}
 
+	var dispatcher worker.EventDispatcher
+	if cfg.IsProduction() {
+		dispatcher = worker.NewSMTPDispatcher(cfg.SMTP)
+	}
+
 	app := &App{
 		Router:     api.NewRouter(cfg, tokenManager, authHandler, userHandler, adminHandler, mfaHandler, oauthHandler, pool, redisClient, collector),
 		GRPCServer: grpcServer,
-		Workers:    worker.NewManager(pool, nil),
+		Workers:    worker.NewManager(pool, dispatcher),
 	}
 
 	cleanup := func() {

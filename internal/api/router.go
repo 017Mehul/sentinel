@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"time"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -77,12 +79,14 @@ func (r *Router) mountSystemRoutes() {
 	})
 
 	r.GET("/ready", func(c *gin.Context) {
-		if err := database.HealthCheck(c.Request.Context(), r.db); err != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		if err := database.HealthCheck(ctx, r.db); err != nil {
 			response.Error(c, apperrors.ErrServiceUnavailable("database unavailable"))
 			return
 		}
 		if r.redis != nil {
-			if err := r.redis.Ping(c.Request.Context()); err != nil {
+			if err := r.redis.Ping(ctx); err != nil {
 				response.Error(c, apperrors.ErrServiceUnavailable("redis unavailable"))
 				return
 			}

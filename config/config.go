@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/mail"
@@ -226,20 +227,33 @@ func Load(configPath string) (*Config, error) {
 }
 
 var envPattern = regexp.MustCompile(`\$\{([A-Z0-9_]+)(?::([^}]*))?\}`)
+var wholeYAMLScalar = regexp.MustCompile(`(?m)^([ \t]*[A-Za-z0-9_-]+:[ \t]*)(\$\{[A-Z0-9_]+(?::[^}\r\n]*)?\})([ \t]*(?:#[^\r\n]*)?)$`)
 
 // expandEnvPlaceholders resolves ${VAR:default} placeholders before YAML parsing.
 func expandEnvPlaceholders(input string) string {
-	return envPattern.ReplaceAllStringFunc(input, func(match string) string {
+	resolve := func(match string) string {
 		parts := envPattern.FindStringSubmatch(match)
 		if len(parts) != 3 {
 			return match
 		}
-
 		if value, ok := os.LookupEnv(parts[1]); ok {
 			return value
 		}
 		return parts[2]
-	})
+	}
+
+	// Quoting full scalar placeholders preserves passwords and other values
+	// containing characters YAML otherwise interprets as syntax or comments.
+	lines := strings.Split(input, "\n")
+	for i, line := range lines {
+		if scalar := wholeYAMLScalar.FindStringSubmatch(line); len(scalar) == 4 {
+			literal, _ := json.Marshal(resolve(scalar[2]))
+			lines[i] = scalar[1] + string(literal) + scalar[3]
+			continue
+		}
+		lines[i] = envPattern.ReplaceAllStringFunc(line, resolve)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // normalize adjusts values that are commonly expressed as delimited strings in env vars.

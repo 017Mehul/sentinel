@@ -68,3 +68,18 @@ func TestProductionPreflight(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPreservesSecretCharactersInEnvironment(t *testing.T) {
+	const secret = "demo: # Cx!x'20"
+	t.Setenv("DB_PASSWORD", secret)
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("APP_PORT", "8087")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:5173")
+	got, err := Load("../configs/app.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Database.Password != secret || got.App.Port != 8087 || len(got.CORS.AllowedOrigins) != 2 {
+		t.Fatal("configuration did not preserve quoted settings")
+	}
+}
